@@ -55,6 +55,15 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .btn.success{color:var(--success);border-color:#9bc9ab}
 .icon-btn{width:38px;padding:0;display:grid;place-items:center}
 
+/* Modo exibição: esconde ferramentas administrativas */
+body.present .admin-only{display:none!important}
+/* Em exibição o botão fica discreto: pequeno, sem borda, cinza claro; escurece ao passar o mouse/tocar. */
+#presentBtn.on{
+  background:transparent;border:0;color:#c9ced3;
+  min-height:24px;padding:2px 6px;font-size:.7rem;font-weight:400
+}
+#presentBtn.on:hover,#presentBtn.on:focus-visible{color:#667685;background:transparent}
+
 .container{width:min(1500px,100%);margin:auto;padding:14px}
 .toolbar{
   display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px
@@ -230,6 +239,8 @@ tbody tr.ending-row{box-shadow:inset 4px 0 0 #9b59b6}
 .blocks{display:grid;grid-template-columns:1fr;gap:14px;margin-bottom:14px;align-items:start}
 @media(min-width:760px){.blocks{grid-template-columns:repeat(2,1fr)}}
 @media(min-width:1200px){.blocks{grid-template-columns:repeat(4,1fr)}}
+/* Modo exibição: só 3 blocos (Fixas, Nubank, C6) */
+@media(min-width:1200px){.blocks.p3{grid-template-columns:repeat(3,1fr)}}
 .notes-wrap{max-width:460px;margin-bottom:14px}
 .blk{border-top:4px solid transparent}
 .blk.b-fixas{border-top-color:var(--fiori-blue)}
@@ -268,10 +279,11 @@ tbody tr.ending-row{box-shadow:inset 4px 0 0 #9b59b6}
     <div class="shell-title">Controle de Gastos Mensais</div>
   </div>
   <div class="shell-actions">
-    <button class="btn" id="downloadBckBtn" type="button">BCK</button>
-    <button class="btn" id="restoreBckBtn" type="button">Restaurar</button>
+    <button class="btn" id="presentBtn" type="button">Modo exibição</button>
+    <button class="btn admin-only" id="downloadBckBtn" type="button">BCK</button>
+    <button class="btn admin-only" id="restoreBckBtn" type="button">Restaurar</button>
     <input type="file" id="restoreFile" accept=".json,application/json" class="hidden">
-    <button class="btn danger" id="clearBtn" type="button">Limpar tela</button>
+    <button class="btn danger admin-only" id="clearBtn" type="button">Limpar tela</button>
   </div>
 </header>
 
@@ -365,6 +377,13 @@ tbody tr.ending-row{box-shadow:inset 4px 0 0 #9b59b6}
             <input id="fTotal" type="number" min="1" max="120" step="1" value="1" inputmode="numeric">
           </div>
         </div>
+        <div class="field hidden" id="fShownField" style="margin-top:10px">
+          <label for="fShownAs">Aparece como (modo exibição)</label>
+          <select id="fShownAs">
+            <option value="Nubank">Nubank</option>
+            <option value="C6">C6</option>
+          </select>
+        </div>
         <p class="note" id="fHint" style="margin-top:10px"></p>
         <div class="form-actions">
           <button class="btn primary" type="submit">Salvar</button>
@@ -426,7 +445,9 @@ const state = {
   unsubs:[],
   financialLoaded:false,
   notes:{},
-  editing:null
+  editing:null,
+  /* Modo exibição: só visual, nunca é gravado no banco e volta a falso ao recarregar a página. */
+  present:false
 };
 
 function monthOf(date){
@@ -563,6 +584,8 @@ function normalizeExpense(id,x){
     */
     parcelValue:x.parcelValue!=null?Number(x.parcelValue):null,
     order:typeof x.order==="number"?x.order:null,
+    /* Em qual cartão o item de "Minhas coisas" aparece no modo exibição (Nubank ou C6). */
+    shownAs:x.shownAs || null,
     paid:x.paid || {}
   };
 }
@@ -590,6 +613,7 @@ function installmentsForMonth(exp, month){
     description:exp.description,
     amount,
     origin:exp.origin,
+    shownAs:exp.shownAs,
     purchaseDate:exp.purchaseDate,
     installment:n,
     installments:exp.installments,
@@ -690,9 +714,20 @@ function cardIsPaid(month,id){
   return !!(state.cardPaid && state.cardPaid[month] && state.cardPaid[month][id]===true);
 }
 
+/* Bloco real do lançamento (usado na edição e no banco). */
 function blockOf(e){
   if(e.kind==="fixed") return "fixas";
   return e.origin==="Nubank"?"nubank":e.origin==="C6"?"c6":"diversos";
+}
+/*
+  Bloco exibido na tela. No modo normal é igual ao real.
+  No modo exibição, "Minhas coisas" é mesclada no cartão escolhido em "Aparece como"
+  (padrão Nubank para itens antigos que ainda não têm essa escolha).
+*/
+function shownBlock(e){
+  const b=blockOf(e);
+  if(state.present && b==="diversos") return e.shownAs==="C6"?"c6":"nubank";
+  return b;
 }
 function mLabel(m){
   const [y,mm]=m.split("-").map(Number);
@@ -702,7 +737,7 @@ function mLabel(m){
 
 function monthBlocks(month){
   const by={fixas:[],nubank:[],c6:[],diversos:[]};
-  monthEntries(month).forEach(e=>by[blockOf(e)].push(e));
+  monthEntries(month).forEach(e=>by[shownBlock(e)].push(e));
   Object.values(by).forEach(l=>l.sort(cmpOrder));
   return by;
 }
@@ -726,7 +761,7 @@ function vencGroups(){
     if(!e) return;
     const end=addMonths(monthOf(x.purchaseDate),x.installments-1);
     (map[end]=map[end]||[]).push({
-      description:x.description,b:blockOf({kind:"exp",origin:x.origin}),
+      description:x.description,b:shownBlock({kind:"exp",origin:x.origin,shownAs:x.shownAs}),
       amount:e.amount,n:e.installment,N:x.installments,order:ord(x)
     });
   });
@@ -758,19 +793,23 @@ function totalToSettle(){
   return round2(total);
 }
 
-function blockHTML(b,list,month){
+/* ro = somente leitura (modo exibição): sem adicionar, editar, mover nem marcar. */
+function blockHTML(b,list,month,ro){
   const total=round2(sum(list));
   const isNote=!!b.note;
-  const cols=isNote?3:(b.parc?5:4);
+  const cols=(isNote?3:(b.parc?5:4))-(ro?1:0);
   const rows=list.length?list.map((e,i)=>{
     const k=esc(e.expenseId);
-    const okCell=isNote?"":`<td><input type="checkbox" data-ok="${k}" ${e.paid?"checked":""} aria-label="OK"></td>`;
+    const okCell=isNote?"":`<td><input type="checkbox" data-ok="${k}" ${e.paid?"checked":""} ${ro?"disabled":""} aria-label="OK"></td>`;
+    const edAttr=ro?"":` data-edit="${k}"`;
+    const edCls=ro?"":" ed";
+    const mvCell=ro?"":`<td class="mv"><button type="button" data-mv="${k}" data-b="${b.id}" data-dir="-1" ${i===0?"disabled":""} aria-label="Subir">▲</button><button type="button" data-mv="${k}" data-b="${b.id}" data-dir="1" ${i===list.length-1?"disabled":""} aria-label="Descer">▼</button></td>`;
     return `<tr class="${(!isNote&&e.paid)?"r-ok":""}">
-      <td class="ed" data-edit="${k}">${esc(e.description)}</td>
-      <td class="ed num" data-edit="${k}">${isNote&&!e.amount?"":num(e.amount)}</td>
+      <td class="${edCls.trim()}"${edAttr}>${esc(e.description)}</td>
+      <td class="num${edCls}"${edAttr}>${isNote&&!e.amount?"":num(e.amount)}</td>
       ${b.parc?`<td>${e.installments>1?e.installment+"/"+e.installments:""}</td>`:""}
       ${okCell}
-      <td class="mv"><button type="button" data-mv="${k}" data-b="${b.id}" data-dir="-1" ${i===0?"disabled":""} aria-label="Subir">▲</button><button type="button" data-mv="${k}" data-b="${b.id}" data-dir="1" ${i===list.length-1?"disabled":""} aria-label="Descer">▼</button></td>
+      ${mvCell}
     </tr>`;
   }).join(""):`<tr><td colspan="${cols}" class="empty" style="padding:18px 8px">Nada por aqui.</td></tr>`;
 
@@ -784,8 +823,8 @@ function blockHTML(b,list,month){
       <td>Pago</td>
       <td></td>
       <td></td>
-      <td><input type="checkbox" data-pago="${b.id}" ${isPaid?"checked":""} aria-label="Pago"></td>
-      <td></td>
+      <td><input type="checkbox" data-pago="${b.id}" ${isPaid?"checked":""} ${ro?"disabled":""} aria-label="Pago"></td>
+      ${ro?"":"<td></td>"}
     </tr>`;
     foot=`<span>Total</span><span>${money(total)}</span>`;
   }else{
@@ -795,9 +834,9 @@ function blockHTML(b,list,month){
   }
 
   return `<div class="card blk b-${b.id}">
-    <div class="blk-head"><span class="blk-title">${esc(b.title)}</span><button class="small-btn" type="button" data-add="${b.id}">+ Adicionar</button></div>
+    <div class="blk-head"><span class="blk-title">${esc(b.title)}</span>${ro?"":`<button class="small-btn" type="button" data-add="${b.id}">+ Adicionar</button>`}</div>
     <div class="table-wrap"><table>
-      <thead><tr><th>Descrição</th><th class="num">Valor</th>${b.parc?"<th>Parc.</th>":""}${isNote?"":"<th>OK</th>"}<th>Mover</th></tr></thead>
+      <thead><tr><th>Descrição</th><th class="num">Valor</th>${b.parc?"<th>Parc.</th>":""}${isNote?"":"<th>OK</th>"}${ro?"":"<th>Mover</th>"}</tr></thead>
       <tbody>${rows}${pagoRow}</tbody>
     </table></div>
     <div class="blk-foot">${foot}</div>
@@ -818,19 +857,34 @@ function render(){
   if(!state.authenticated) return;
   $("app").classList.remove("hidden");
   const month=state.currentMonth;
+  const ro=state.present;
   $("monthPicker").value=month;
   $("syncText").textContent=state.lastSyncText || "Última sincronização: —";
   const by=monthBlocks(month);
-  const all=[].concat(...BLOCKS.map(b=>by[b.id]));
+  /* O total considera todos os blocos; no modo exibição "Minhas coisas" já está vazia (mesclada nos cartões). */
+  const all=[].concat(...Object.values(by));
   const total=round2(sum(all));
   /* Pago = soma de tudo que está marcado com OK (Fixas, Nubank, C6 e Minhas coisas). */
   const paid=round2(sum(all.filter(e=>e.paid)));
   const falta=Math.max(0,round2(total-paid));
   $("topTotal").textContent=money(total);
   $("topSub").textContent=`Pago ${money(paid)} · Falta pagar ${money(falta)}`;
-  $("blocks").innerHTML=BLOCKS.map(b=>blockHTML(b,by[b.id],month)).join("");
-  $("notesWrap").innerHTML=blockHTML({id:"notes",title:"Aleatórios",parc:false,note:true},noteEntries(month),month);
+  const visibleBlocks=BLOCKS.filter(b=>!(ro && b.id==="diversos"));
+  $("blocks").className="blocks"+(ro?" p3":"");
+  $("blocks").innerHTML=visibleBlocks.map(b=>blockHTML(b,by[b.id],month,ro)).join("");
+  $("notesWrap").innerHTML=blockHTML({id:"notes",title:"Aleatórios",parc:false,note:true},noteEntries(month),month,ro);
   $("vencWrap").innerHTML=vencHTML();
+}
+
+function setPresent(on){
+  state.present=!!on;
+  document.body.classList.toggle("present",state.present);
+  const btn=$("presentBtn");
+  btn.textContent=state.present?"sair":"Modo exibição";
+  btn.title=state.present?"Sair da exibição":"";
+  btn.classList.toggle("on",state.present);
+  if(state.present && !$("editModal").classList.contains("hidden")) closeEdit();
+  render();
 }
 
 /*
@@ -896,6 +950,12 @@ async function moveItem(key,block,dir){
   }
 }
 
+/* Mostra o campo "Aparece como" só quando o cartão escolhido é "Minhas coisas". */
+function syncShownField(){
+  const show=state.editing && state.editing.kind==="exp" && $("fOrigin").value==="Diversos";
+  $("fShownField").classList.toggle("hidden",!show);
+}
+
 function openEdit(ctx){
   const month=state.currentMonth;
   ctx.kind=ctx.mode==="edit"?ctx.entry.kind:(ctx.block==="fixas"?"fixed":ctx.block==="notes"?"note":"exp");
@@ -912,14 +972,16 @@ function openEdit(ctx){
   $("fOrigin").value=origin==="nubank"?"Nubank":origin==="c6"?"C6":"Diversos";
   $("fCur").value=e&&ctx.kind==="exp"?e.installment:1;
   $("fTotal").value=e&&ctx.kind==="exp"?e.installments:1;
+  $("fShownAs").value=(e&&e.shownAs==="C6")?"C6":"Nubank";
   $("fDelete").classList.toggle("hidden",ctx.mode!=="edit");
   let hint="";
   if(ctx.kind==="fixed") hint=ctx.mode==="edit"
     ?"O novo valor vale de "+mLabel(month)+" em diante; os meses anteriores não mudam. Excluir também tira a despesa de "+mLabel(month)+" em diante."
     :"A despesa fixa começa em "+mLabel(month)+" e se repete todos os meses.";
-  if(ctx.kind==="exp") hint="Informe o valor de cada parcela e em qual parcela você está em "+mLabel(month)+". Compra à vista: 1 de 1.";
+  if(ctx.kind==="exp") hint="Informe o valor de cada parcela e em qual parcela você está em "+mLabel(month)+". Compra à vista: 1 de 1. Em \"Minhas coisas\", escolha em qual cartão o item aparece no modo exibição.";
   if(ctx.kind==="note") hint="Aleatórios valem só para "+mLabel(month)+" e não passam para outros meses.";
   $("fHint").textContent=hint;
+  syncShownField();
   $("editModal").classList.remove("hidden");
   $("fDesc").focus();
 }
@@ -966,7 +1028,10 @@ async function saveEdit(ev){
       const N=Math.max(1,Math.min(120,parseInt($("fTotal").value,10)||1));
       const n=Math.max(1,Math.min(N,parseInt($("fCur").value,10)||1));
       const start=addMonths(month,-(n-1));
-      const base={description,parcelValue:amount,amount:round2(amount*N),origin:$("fOrigin").value,installments:N};
+      const origin=$("fOrigin").value;
+      /* shownAs só existe para "Minhas coisas"; nos demais cartões é removido (null). */
+      const shownAs=origin==="Diversos"?$("fShownAs").value:null;
+      const base={description,parcelValue:amount,amount:round2(amount*N),origin,installments:N,shownAs};
       if(c.mode==="add"){
         const id=uuid();
         const item={...base,purchaseDate:start+"-01",note:"",createdAt:Date.now(),order:Date.now(),fixedId:null,paid:{}};
@@ -978,6 +1043,7 @@ async function saveEdit(ev){
         const patch={...base,purchaseDate:n===c.entry.installment?old.purchaseDate:start+"-01"};
         await safeUpdate("despesas_cartao/"+id,patch);
         Object.assign(old,patch);
+        if(shownAs===null) delete old.shownAs;
       }
     }else if(c.kind==="fixed"){
       if(c.mode==="add"){
@@ -1388,10 +1454,15 @@ $("restoreFile").addEventListener("change",ev=>{
   if(f) restoreBackupFile(f);
 });
 $("clearBtn").addEventListener("click",clearScreen);
+$("presentBtn").addEventListener("click",()=>{
+  if(!state.authenticated){ showToast("Desbloqueie o app com o PIN primeiro."); return; }
+  setPresent(!state.present);
+});
 
 $("editForm").addEventListener("submit",saveEdit);
 $("fDelete").addEventListener("click",deleteEdit);
 $("fCancel").addEventListener("click",closeEdit);
+$("fOrigin").addEventListener("change",syncShownField);
 
 /* Máscara de valor: 1234 vira 12,34 */
 $("fAmount").addEventListener("input",ev=>{
@@ -1410,6 +1481,7 @@ $("fDesc").addEventListener("input",ev=>{
 });
 
 $("app").addEventListener("click",ev=>{
+  if(state.present) return;
   const t=ev.target.closest("[data-add],[data-edit],[data-mv]");
   if(!t) return;
   if(t.dataset.add){
@@ -1422,6 +1494,7 @@ $("app").addEventListener("click",ev=>{
   }
 });
 $("app").addEventListener("change",ev=>{
+  if(state.present) return;
   const t=ev.target;
   if(t.dataset && t.dataset.ok) togglePaid(t.dataset.ok,t.checked);
   else if(t.dataset && t.dataset.pago) togglePago(t.dataset.pago,t.checked);
