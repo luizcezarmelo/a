@@ -239,14 +239,14 @@ tbody tr.ending-row{box-shadow:inset 4px 0 0 #9b59b6}
 .blocks{display:grid;grid-template-columns:1fr;gap:14px;margin-bottom:14px;align-items:start}
 @media(min-width:760px){.blocks{grid-template-columns:repeat(2,1fr)}}
 @media(min-width:1200px){.blocks{grid-template-columns:repeat(4,1fr)}}
-/* Modo exibição: só 3 blocos (Fixas, Nubank, C6) */
+/* Modo exibição: só 3 colunas (Fixas, Nubank, C6); Aleatórios e Keila ficam na linha de baixo */
 @media(min-width:1200px){.blocks.p3{grid-template-columns:repeat(3,1fr)}}
-.notes-wrap{max-width:460px;margin-bottom:14px}
 .blk{border-top:4px solid transparent}
 .blk.b-fixas{border-top-color:var(--fiori-blue)}
 .blk.b-nubank,.blk.b-notes{border-top-color:#820ad1}
 .blk.b-c6{border-top-color:#202124}
 .blk.b-diversos{border-top-color:#6a6d70}
+.blk.b-keila{border-top-color:#e9730c}
 .blk-head{display:flex;align-items:center;gap:8px;padding:12px 14px}
 .blk-title{font-weight:700;font-size:1.02rem;flex:1}
 .blk table,.venc table{min-width:0}
@@ -311,8 +311,6 @@ tbody tr.ending-row{box-shadow:inset 4px 0 0 #9b59b6}
     <div class="card-head"><h2>Vencimento das parcelas</h2></div>
     <div class="table-wrap" id="vencWrap"></div>
   </section>
-
-  <section class="notes-wrap" id="notesWrap"></section>
 </main>
 
 <div class="sync hidden" id="syncError">
@@ -360,7 +358,7 @@ tbody tr.ending-row{box-shadow:inset 4px 0 0 #9b59b6}
           <input id="fAmount" type="text" inputmode="numeric" autocomplete="off" placeholder="0,00">
         </div>
         <div class="trio" id="fCardFields" style="margin-top:10px">
-          <div class="field">
+          <div class="field" id="fOriginField">
             <label for="fOrigin">Cartão</label>
             <select id="fOrigin">
               <option value="Nubank">Nubank</option>
@@ -445,6 +443,8 @@ const state = {
   unsubs:[],
   financialLoaded:false,
   notes:{},
+  /* Keila: parcelas de um pagamento por fora. Só visualização; nunca entra em nenhuma conta. */
+  keila:{},
   editing:null,
   /* Modo exibição: só visual, nunca é gravado no banco e volta a falso ao recarregar a página. */
   present:false
@@ -523,7 +523,8 @@ async function createBackup(reason="manual"){
     expenses:state.expenses || {},
     fixed:state.fixed || {},
     notes:state.notes || {},
-    cardPaid:state.cardPaid || {}
+    cardPaid:state.cardPaid || {},
+    keila:state.keila || {}
   };
   const key=push(ref(db,"backups")).key;
   await safeSet("backups/"+key,snapshot);
@@ -748,9 +749,26 @@ function noteEntries(month){
     order:typeof x.order==="number"?x.order:null,createdAt:Number(x.createdAt)||0
   })).sort(cmpOrder);
 }
+/*
+  Keila: parcelas de um pagamento por fora, guardadas em keila/<id>.
+  Usa a mesma lógica de parcelas (01/02, 02/02...), mas é só visualização:
+  NÃO é incluída em monthEntries/monthBlocks, então nunca entra em nenhuma soma,
+  no "Pago/Falta pagar", no vencimento das parcelas nem no total para quitar.
+*/
+function keilaEntries(month){
+  const list=[];
+  Object.entries(state.keila||{}).forEach(([id,raw])=>{
+    const x=normalizeExpense(id,raw);
+    if(x.deleted) return;
+    const e=installmentsForMonth(x,month);
+    if(!e) return;
+    list.push({...e,kind:"keila",expenseId:"keila:"+id,keilaId:id,paid:false});
+  });
+  return list.sort(cmpOrder);
+}
 function findEntry(key){
   const m=state.currentMonth;
-  return [...monthEntries(m),...noteEntries(m)].find(e=>e.expenseId===key);
+  return [...monthEntries(m),...noteEntries(m),...keilaEntries(m)].find(e=>e.expenseId===key);
 }
 
 function vencGroups(){
@@ -776,7 +794,7 @@ function vencGroups(){
   Quanto seria preciso ter em mãos para quitar todas as dívidas de cartão:
   soma das parcelas restantes de todas as compras (parceladas e à vista),
   da parcela do mês exibido até a última. Parcelas marcadas OK entram na soma.
-  Fixas e Aleatórios não entram.
+  Fixas, Aleatórios e Keila não entram.
 */
 function totalToSettle(){
   const cur=state.currentMonth;
@@ -797,14 +815,17 @@ function totalToSettle(){
 function blockHTML(b,list,month,ro){
   const total=round2(sum(list));
   const isNote=!!b.note;
-  const cols=(isNote?3:(b.parc?5:4))-(ro?1:0);
+  const isKeila=!!b.keila;
+  /* Aleatórios e Keila não têm coluna OK */
+  const noOk=isNote||isKeila;
+  const cols=2+(b.parc?1:0)+(noOk?0:1)+(ro?0:1);
   const rows=list.length?list.map((e,i)=>{
     const k=esc(e.expenseId);
-    const okCell=isNote?"":`<td><input type="checkbox" data-ok="${k}" ${e.paid?"checked":""} ${ro?"disabled":""} aria-label="OK"></td>`;
+    const okCell=noOk?"":`<td><input type="checkbox" data-ok="${k}" ${e.paid?"checked":""} ${ro?"disabled":""} aria-label="OK"></td>`;
     const edAttr=ro?"":` data-edit="${k}"`;
     const edCls=ro?"":" ed";
     const mvCell=ro?"":`<td class="mv"><button type="button" data-mv="${k}" data-b="${b.id}" data-dir="-1" ${i===0?"disabled":""} aria-label="Subir">▲</button><button type="button" data-mv="${k}" data-b="${b.id}" data-dir="1" ${i===list.length-1?"disabled":""} aria-label="Descer">▼</button></td>`;
-    return `<tr class="${(!isNote&&e.paid)?"r-ok":""}">
+    return `<tr class="${(!noOk&&e.paid)?"r-ok":""}">
       <td class="${edCls.trim()}"${edAttr}>${esc(e.description)}</td>
       <td class="num${edCls}"${edAttr}>${isNote&&!e.amount?"":num(e.amount)}</td>
       ${b.parc?`<td>${e.installments>1?e.installment+"/"+e.installments:""}</td>`:""}
@@ -815,7 +836,10 @@ function blockHTML(b,list,month,ro){
 
   let pagoRow="";
   let foot;
-  if(isNote){
+  if(isKeila){
+    /* Só visualização: sem rodapé de total, para não parecer uma conta. */
+    foot="";
+  }else if(isNote){
     foot=`<span>Total</span><span>${money(total)}</span>`;
   }else if(b.parc){
     const isPaid=cardIsPaid(month,b.id);
@@ -836,10 +860,10 @@ function blockHTML(b,list,month,ro){
   return `<div class="card blk b-${b.id}">
     <div class="blk-head"><span class="blk-title">${esc(b.title)}</span>${ro?"":`<button class="small-btn" type="button" data-add="${b.id}">+ Adicionar</button>`}</div>
     <div class="table-wrap"><table>
-      <thead><tr><th>Descrição</th><th class="num">Valor</th>${b.parc?"<th>Parc.</th>":""}${isNote?"":"<th>OK</th>"}${ro?"":"<th>Mover</th>"}</tr></thead>
+      <thead><tr><th>Descrição</th><th class="num">Valor</th>${b.parc?"<th>Parc.</th>":""}${noOk?"":"<th>OK</th>"}${ro?"":"<th>Mover</th>"}</tr></thead>
       <tbody>${rows}${pagoRow}</tbody>
     </table></div>
-    <div class="blk-foot">${foot}</div>
+    ${foot?`<div class="blk-foot">${foot}</div>`:""}
   </div>`;
 }
 
@@ -861,7 +885,7 @@ function render(){
   $("monthPicker").value=month;
   $("syncText").textContent=state.lastSyncText || "Última sincronização: —";
   const by=monthBlocks(month);
-  /* O total considera todos os blocos; no modo exibição "Minhas coisas" já está vazia (mesclada nos cartões). */
+  /* O total considera só Fixas, Nubank, C6 e Minhas coisas; no modo exibição "Minhas coisas" já está vazia (mesclada nos cartões). Keila e Aleatórios ficam de fora. */
   const all=[].concat(...Object.values(by));
   const total=round2(sum(all));
   /* Pago = soma de tudo que está marcado com OK (Fixas, Nubank, C6 e Minhas coisas). */
@@ -871,8 +895,11 @@ function render(){
   $("topSub").textContent=`Pago ${money(paid)} · Falta pagar ${money(falta)}`;
   const visibleBlocks=BLOCKS.filter(b=>!(ro && b.id==="diversos"));
   $("blocks").className="blocks"+(ro?" p3":"");
-  $("blocks").innerHTML=visibleBlocks.map(b=>blockHTML(b,by[b.id],month,ro)).join("");
-  $("notesWrap").innerHTML=blockHTML({id:"notes",title:"Aleatórios",parc:false,note:true},noteEntries(month),month,ro);
+  /* Ordem na grade: Fixas, Nubank, C6, Minhas coisas, Aleatórios, Keila. */
+  $("blocks").innerHTML=
+    visibleBlocks.map(b=>blockHTML(b,by[b.id],month,ro)).join("")+
+    blockHTML({id:"notes",title:"Aleatórios",parc:false,note:true},noteEntries(month),month,ro)+
+    blockHTML({id:"keila",title:"Keila",parc:true,keila:true},keilaEntries(month),month,ro);
   $("vencWrap").innerHTML=vencHTML();
 }
 
@@ -922,17 +949,19 @@ async function togglePaid(key,value){
 function orderPath(e){
   if(e.kind==="fixed") return "config/despesas_fixas/"+e.fixedId+"/order";
   if(e.kind==="note") return "aleatorios/"+state.currentMonth+"/"+e.noteId+"/order";
+  if(e.kind==="keila") return "keila/"+e.keilaId+"/order";
   return "despesas_cartao/"+e.expenseId+"/order";
 }
 function setLocalOrder(e,k){
   if(e.kind==="fixed") state.fixed[e.fixedId].order=k;
   else if(e.kind==="note") state.notes[state.currentMonth][e.noteId].order=k;
+  else if(e.kind==="keila") state.keila[e.keilaId].order=k;
   else state.expenses[e.expenseId].order=k;
 }
 
 async function moveItem(key,block,dir){
   const month=state.currentMonth;
-  const list=block==="notes"?noteEntries(month):monthBlocks(month)[block];
+  const list=block==="notes"?noteEntries(month):block==="keila"?keilaEntries(month):monthBlocks(month)[block];
   const i=list.findIndex(e=>e.expenseId===key), j=i+dir;
   if(i<0 || j<0 || j>=list.length) return;
   [list[i],list[j]]=[list[j],list[i]];
@@ -958,20 +987,25 @@ function syncShownField(){
 
 function openEdit(ctx){
   const month=state.currentMonth;
-  ctx.kind=ctx.mode==="edit"?ctx.entry.kind:(ctx.block==="fixas"?"fixed":ctx.block==="notes"?"note":"exp");
+  ctx.kind=ctx.mode==="edit"?ctx.entry.kind:(ctx.block==="fixas"?"fixed":ctx.block==="notes"?"note":ctx.block==="keila"?"keila":"exp");
   state.editing=ctx;
 
   const e=ctx.entry;
-  const names={fixed:"despesa fixa",note:"anotação",exp:"lançamento"};
+  const isCard=ctx.kind==="exp" || ctx.kind==="keila";
+  const names={fixed:"despesa fixa",note:"anotação",exp:"lançamento",keila:"parcela da Keila"};
   $("editTitle").textContent=(ctx.mode==="edit"?"Editar ":"Novo ")+names[ctx.kind];
   $("fDesc").value=e?e.description:"";
   $("fAmount").value=e&&(e.amount||ctx.kind!=="note")?num(round2(e.amount)):"";
-  $("fAmountLabel").textContent=ctx.kind==="exp"?"Valor da parcela":(ctx.kind==="note"?"Valor (opcional)":"Valor");
-  $("fCardFields").classList.toggle("hidden",ctx.kind!=="exp");
-  const origin=e?blockOf(e):ctx.block;
-  $("fOrigin").value=origin==="nubank"?"Nubank":origin==="c6"?"C6":"Diversos";
-  $("fCur").value=e&&ctx.kind==="exp"?e.installment:1;
-  $("fTotal").value=e&&ctx.kind==="exp"?e.installments:1;
+  $("fAmountLabel").textContent=isCard?"Valor da parcela":(ctx.kind==="note"?"Valor (opcional)":"Valor");
+  $("fCardFields").classList.toggle("hidden",!isCard);
+  /* Na Keila não existe escolha de cartão */
+  $("fOriginField").classList.toggle("hidden",ctx.kind==="keila");
+  if(ctx.kind!=="keila"){
+    const origin=e?blockOf(e):ctx.block;
+    $("fOrigin").value=origin==="nubank"?"Nubank":origin==="c6"?"C6":"Diversos";
+  }
+  $("fCur").value=e&&isCard?e.installment:1;
+  $("fTotal").value=e&&isCard?e.installments:1;
   $("fShownAs").value=(e&&e.shownAs==="C6")?"C6":"Nubank";
   $("fDelete").classList.toggle("hidden",ctx.mode!=="edit");
   let hint="";
@@ -979,6 +1013,7 @@ function openEdit(ctx){
     ?"O novo valor vale de "+mLabel(month)+" em diante; os meses anteriores não mudam. Excluir também tira a despesa de "+mLabel(month)+" em diante."
     :"A despesa fixa começa em "+mLabel(month)+" e se repete todos os meses.";
   if(ctx.kind==="exp") hint="Informe o valor de cada parcela e em qual parcela você está em "+mLabel(month)+". Compra à vista: 1 de 1. Em \"Minhas coisas\", escolha em qual cartão o item aparece no modo exibição.";
+  if(ctx.kind==="keila") hint="Só para visualização: informe o valor de cada parcela e em qual parcela você está em "+mLabel(month)+". Esta tabela não entra em nenhuma soma da tela.";
   if(ctx.kind==="note") hint="Aleatórios valem só para "+mLabel(month)+" e não passam para outros meses.";
   $("fHint").textContent=hint;
   syncShownField();
@@ -1045,6 +1080,25 @@ async function saveEdit(ev){
         Object.assign(old,patch);
         if(shownAs===null) delete old.shownAs;
       }
+    }else if(c.kind==="keila"){
+      /* Keila: mesma lógica de parcelas, em caminho próprio do banco (keila/<id>). */
+      const N=Math.max(1,Math.min(120,parseInt($("fTotal").value,10)||1));
+      const n=Math.max(1,Math.min(N,parseInt($("fCur").value,10)||1));
+      const start=addMonths(month,-(n-1));
+      const base={description,parcelValue:amount,amount:round2(amount*N),installments:N};
+      state.keila=state.keila||{};
+      if(c.mode==="add"){
+        const id=uuid();
+        const item={...base,purchaseDate:start+"-01",createdAt:Date.now(),order:Date.now()};
+        await safeSet("keila/"+id,item);
+        state.keila[id]=item;
+      }else{
+        const id=c.entry.keilaId;
+        const old=state.keila[id];
+        const patch={...base,purchaseDate:n===c.entry.installment?old.purchaseDate:start+"-01"};
+        await safeUpdate("keila/"+id,patch);
+        Object.assign(old,patch);
+      }
     }else if(c.kind==="fixed"){
       if(c.mode==="add"){
         const id=uuid();
@@ -1094,7 +1148,7 @@ async function deleteEdit(){
   const last=addMonths(month,-1);
   const removeAll=f?last<fixedStartMonth(f):false;
   let msg;
-  if(e.kind==="exp") msg='Excluir "'+e.description+'"? A compra inteira (todas as parcelas) será removida.';
+  if(e.kind==="exp"||e.kind==="keila") msg='Excluir "'+e.description+'"? A compra inteira (todas as parcelas) será removida.';
   else if(e.kind==="fixed") msg=removeAll
     ?'Excluir "'+e.description+'"? Ela deixará de existir em todos os meses.'
     :'Excluir "'+e.description+'" de '+mLabel(month)+' em diante? Os meses anteriores continuam com ela.';
@@ -1105,6 +1159,9 @@ async function deleteEdit(){
     if(e.kind==="exp"){
       await safeRemove("despesas_cartao/"+e.expenseId);
       delete state.expenses[e.expenseId];
+    }else if(e.kind==="keila"){
+      await safeRemove("keila/"+e.keilaId);
+      delete state.keila[e.keilaId];
     }else if(e.kind==="fixed"){
       const patch=removeAll?{deleted:true}:{endMonth:last};
       await safeUpdate("config/despesas_fixas/"+e.fixedId,patch);
@@ -1125,19 +1182,21 @@ async function deleteEdit(){
 async function loadFinancialData(){
   if(!state.authenticated || state.financialLoaded) return;
   try{
-    const [expenses,fixed,quick,limits,meta,cardPaid]=await Promise.all([
+    const [expenses,fixed,quick,limits,meta,cardPaid,keila]=await Promise.all([
       safeGet("despesas_cartao"),
       safeGet("config/despesas_fixas"),
       safeGet("gastos_avulsos"),
       safeGet("config/limites"),
       safeGet("meta"),
-      safeGet("cartao_pago")
+      safeGet("cartao_pago"),
+      safeGet("keila")
     ]);
     state.expenses=expenses||{};
     state.fixed=fixed||{};
     state.quick=quick||{};
     state.limits=limits||{};
     state.cardPaid=cardPaid||{};
+    state.keila=keila||{};
     state.lastSyncText=meta?.lastAutoSave ? "Última sincronização com o banco de dados: "+new Date().toLocaleTimeString("pt-BR") : "Última sincronização: agora";
     state.financialLoaded=true;
     setSyncTime();
@@ -1153,7 +1212,7 @@ function subscribeRealtime(){
   state.unsubs=[];
   if(!state.authenticated) return;
 
-  const paths=["despesas_cartao","config/despesas_fixas","aleatorios","cartao_pago"];
+  const paths=["despesas_cartao","config/despesas_fixas","aleatorios","cartao_pago","keila"];
   for(const path of paths){
     const fn=onValue(ref(db,path),snap=>{
       const value=snap.exists()?snap.val():{};
@@ -1161,6 +1220,7 @@ function subscribeRealtime(){
       if(path==="config/despesas_fixas") state.fixed=value||{};
       if(path==="aleatorios") state.notes=value||{};
       if(path==="cartao_pago") state.cardPaid=value||{};
+      if(path==="keila") state.keila=value||{};
       setSyncTime();
       if(state.authenticated) render();
       clearSyncError();
@@ -1281,10 +1341,10 @@ async function unlock(){
 
 /*
   BCK: arquivo JSON com cópia exata dos dados, lida direto do banco:
-  compras de cartão, despesas fixas, aleatórios, "pago" dos cartões e limites.
+  compras de cartão, despesas fixas, aleatórios, "pago" dos cartões, limites e Keila.
   O PIN não entra no arquivo.
 */
-const BCK_PATHS=["despesas_cartao","config/despesas_fixas","config/limites","aleatorios","cartao_pago","gastos_avulsos"];
+const BCK_PATHS=["despesas_cartao","config/despesas_fixas","config/limites","aleatorios","cartao_pago","gastos_avulsos","keila"];
 const bckCount=v=>v&&typeof v==="object"?Object.keys(v).length:0;
 const bckNotes=v=>v&&typeof v==="object"?Object.values(v).reduce((s,m)=>s+bckCount(m),0):0;
 
@@ -1302,7 +1362,7 @@ async function downloadBackupFile(){
     a.download="controle-gastos-bck-"+stamp+".json";
     a.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
-    showToast("Backup salvo: "+bckCount(data["despesas_cartao"])+" compras, "+bckCount(data["config/despesas_fixas"])+" fixas, "+bckNotes(data["aleatorios"])+" aleatórios.");
+    showToast("Backup salvo: "+bckCount(data["despesas_cartao"])+" compras, "+bckCount(data["config/despesas_fixas"])+" fixas, "+bckNotes(data["aleatorios"])+" aleatórios, "+bckCount(data["keila"])+" da Keila.");
   }catch(err){
     setSyncError("Não foi possível gerar o arquivo de backup.");
   }
@@ -1322,13 +1382,18 @@ async function restoreBackupFile(file){
   const msg="Restaurar o backup de "+when+"?\n\n"+
     bckCount(d["despesas_cartao"])+" compras de cartão\n"+
     bckCount(d["config/despesas_fixas"])+" despesas fixas\n"+
-    bckNotes(d["aleatorios"])+" aleatórios\n\n"+
+    bckNotes(d["aleatorios"])+" aleatórios\n"+
+    bckCount(d["keila"])+" da Keila\n\n"+
     "Isso SUBSTITUI os dados atuais pelos do arquivo. Uma cópia dos dados atuais será guardada no banco antes.";
   if(!confirm(msg)) return;
   try{
     await createBackup("antes de restaurar backup");
     const upd={};
-    BCK_PATHS.forEach(p=>{ upd[p]=d[p]??null; });
+    BCK_PATHS.forEach(p=>{
+      /* Backups antigos não têm "keila": nesse caso os dados atuais da Keila são preservados. */
+      if(p==="keila" && !("keila" in d)) return;
+      upd[p]=d[p]??null;
+    });
     await update(ref(db),upd);
     setSyncTime();
     state.pendingSave=false;
@@ -1345,6 +1410,7 @@ async function restoreBackupFile(file){
   continuam existindo (ex.: sapato 1/2 em setembro reaparece como 2/2 no mês
   seguinte); só as marcações OK/Pago deste mês são zeradas.
   É a mesma lógica de abrir um mês novo, forçando a limpeza.
+  A tabela Keila não é alterada por esta função.
 */
 async function clearScreen(){
   if(!state.authenticated){ showToast("Desbloqueie o app com o PIN primeiro."); return; }
@@ -1414,7 +1480,7 @@ async function clearScreen(){
     nFixed+" despesa(s) fixa(s) lançada(s) neste mês\n"+
     nNotes+" aleatório(s)\n"+
     "e as marcações OK/Pago deste mês.\n\n"+
-    "Meses anteriores não são alterados e parcelamentos de meses anteriores continuam.\n"+
+    "Meses anteriores não são alterados, parcelamentos de meses anteriores continuam e a tabela Keila não é alterada.\n"+
     "Uma cópia dos dados atuais será guardada no banco antes.";
   if(!confirm(msg)) return;
 
