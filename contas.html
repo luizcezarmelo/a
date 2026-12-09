@@ -837,8 +837,8 @@ function blockHTML(b,list,month,ro){
   let pagoRow="";
   let foot;
   if(isKeila){
-    /* Só visualização: sem rodapé de total, para não parecer uma conta. */
-    foot="";
+    /* Total só das parcelas da Keila no mês; fica dentro da própria tabela e não alimenta nenhuma outra conta. */
+    foot=`<span>Total</span><span>${money(total)}</span>`;
   }else if(isNote){
     foot=`<span>Total</span><span>${money(total)}</span>`;
   }else if(b.parc){
