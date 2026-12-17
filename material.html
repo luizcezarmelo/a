@@ -7,7 +7,7 @@
 <style>
   :root{
     --shell:#354a5f; --azul:#0a6ed1; --azul-esc:#0854a0; --fundo:#f7f7f7;
-    --borda:#d9d9d9; --texto:#32363a; --suave:#6a6d70; --ok:#107e3e; --err:#bb0000;
+    --borda:#d9d9d9; --texto:#32363a; --suave:#6a6d70; --ok:#107e3e; --err:#bb0000; --comprar:#c35500;
   }
   *{box-sizing:border-box}
   body{margin:0;background:var(--fundo);color:var(--texto);font:14px/1.4 "72","72full",Arial,Helvetica,sans-serif}
@@ -41,14 +41,16 @@
   table{width:100%;border-collapse:collapse}
   th{background:#f2f2f2;text-align:left;font-weight:600;padding:8px;border-bottom:1px solid var(--borda);white-space:nowrap}
   td{padding:6px 8px;border-bottom:1px solid #ececec;vertical-align:middle}
-  td.c{width:36px;text-align:center}
-  input.chk{width:18px;height:18px;cursor:pointer}
+  td.c{width:104px;text-align:center}
+  .estado{font:inherit;font-size:12px;font-weight:600;width:92px;padding:4px 6px;border-radius:4px;border:1px solid #89919a;background:#fff;color:var(--suave);cursor:pointer;white-space:nowrap}
+  .estado.e1{background:var(--comprar);border-color:var(--comprar);color:#fff}
+  .estado.e2{background:var(--ok);border-color:var(--ok);color:#fff}
   td.nome{min-width:220px}
   .nt{display:block;font-size:12px;color:var(--suave)}
   td.q{width:80px} td.p{width:110px} td.o{min-width:200px} td.ac{width:76px;white-space:nowrap}
   .ic{background:none;border:0;cursor:pointer;font-size:15px;color:var(--suave);padding:2px 6px}
   .ic:hover{color:var(--azul)} .ic.del:hover{color:var(--err)}
-  tr.feito td{opacity:.5}
+  tr.feito td:not(.c){opacity:.5}
   tr.feito .n{text-decoration:line-through}
   .n{cursor:pointer}
   .n:hover{color:var(--azul)}
@@ -86,10 +88,12 @@
         <input type="search" id="busca" placeholder="Buscar item…">
         <div class="seg" id="filtros">
           <button data-f="todos" class="ativa">Todos</button>
-          <button data-f="falt">Faltantes</button>
-          <button data-f="comp">Comprados</button>
+          <button data-f="0">Sem marcação</button>
+          <button data-f="1">Comprar</button>
+          <button data-f="2">Tenho</button>
         </div>
         <button class="btn" id="btnImprimir">Imprimir faltantes</button>
+        <button class="btn" id="btnExportar">Exportar</button>
       </div>
       <div class="resumo">
         <div class="prog"><div class="trilho"><div class="fill" id="fill"></div></div><small id="progTxt"></small></div>
@@ -97,7 +101,7 @@
       </div>
       <div class="rolar">
         <table>
-          <thead><tr><th></th><th>Item</th><th>Qtd</th><th>Preço (R$)</th><th>Observações</th><th></th></tr></thead>
+          <thead><tr><th>Situação</th><th>Item</th><th>Qtd</th><th>Preço (R$)</th><th>Observações</th><th></th></tr></thead>
           <tbody id="tbody"></tbody>
         </table>
       </div>
@@ -131,7 +135,9 @@ const TITULOS = {
   jan: "Janeiro/2027 · Placas Oclusais",
   fev: "Fevereiro/2027 · Aparelhos Ortodônticos"
 };
+const ABAS_XLS = { jan: "Janeiro 2027", fev: "Fevereiro 2027" };
 const MESES = ["jan", "fev"];
+const ESTADOS = ["Marcar", "Comprar", "Tenho"];
 
 const SEED_JAN = [
   ["Articulador semi-ajustável",""],["Modelos de estudo","Adquirir na escola"],["Lápis grafite",""],
@@ -198,8 +204,9 @@ const brl = v => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" 
 const num = v => { if (v === "") return ""; const n = Number(v); return isNaN(n) ? "" : n; };
 const novoId = () => "i" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
+/* e = situação: 0 sem marcação, 1 comprar, 2 tenho */
 function seed(arr, pre) {
-  return arr.map((x, i) => ({ id: pre + String(i + 1).padStart(3, "0"), n: x[0], nt: x[1], f: false, obs: "", q: 1, p: "" }));
+  return arr.map((x, i) => ({ id: pre + String(i + 1).padStart(3, "0"), n: x[0], nt: x[1], e: 0, obs: "", q: 1, p: "" }));
 }
 
 /* ---------- Firebase ---------- */
@@ -211,18 +218,20 @@ function setStatus(s) {
   el.className = s;
 }
 function serializar() {
-  const out = { v: 1 };
+  const out = { v: 2 };
   MESES.forEach(m => {
     out[m] = {};
     state[m].forEach((it, i) => {
-      out[m][it.id] = { n: it.n, nt: it.nt || "", f: it.f ? 1 : 0, obs: it.obs || "", q: it.q === "" ? "" : it.q, p: it.p === "" ? "" : it.p, o: i };
+      out[m][it.id] = { n: it.n, nt: it.nt || "", e: it.e, obs: it.obs || "", q: it.q === "" ? "" : it.q, p: it.p === "" ? "" : it.p, o: i };
     });
   });
   return out;
 }
 function desserializar(obj) {
   return Object.entries(obj || {}).map(([id, x]) => ({
-    id, n: x.n || "", nt: x.nt || "", f: x.f === 1, obs: x.obs || "",
+    id, n: x.n || "", nt: x.nt || "",
+    e: x.e !== undefined ? x.e : (x.f === 1 ? 2 : 0), // dados antigos: comprado vira "Tenho"
+    obs: x.obs || "",
     q: x.q === undefined ? 1 : x.q, p: x.p === undefined ? "" : x.p, o: x.o || 0
   })).sort((a, b) => a.o - b.o);
 }
@@ -268,8 +277,8 @@ onValue(ref(db, ".info/connected"), s => {
 
 /* ---------- Render ---------- */
 function linha(it) {
-  return `<tr class="${it.f ? "feito" : ""}" data-id="${esc(it.id)}">
-    <td class="c"><input type="checkbox" class="chk" ${it.f ? "checked" : ""}></td>
+  return `<tr class="${it.e === 2 ? "feito" : ""}" data-id="${esc(it.id)}">
+    <td class="c"><button class="estado e${it.e}" title="Clique para alternar: Comprar → Tenho → sem marcação">${["☐", "🛒", "✔"][it.e]} ${ESTADOS[it.e]}</button></td>
     <td class="nome"><span class="n">${esc(it.n)}</span>${it.nt ? `<span class="nt">${esc(it.nt)}</span>` : ""}</td>
     <td class="q"><input type="number" class="qtd" min="0" step="1" value="${esc(it.q)}"></td>
     <td class="p"><input type="number" class="preco" min="0" step="0.01" placeholder="0,00" value="${esc(it.p)}"></td>
@@ -280,24 +289,24 @@ function linha(it) {
 function atualizarResumo() {
   MESES.forEach(m => {
     const l = state[m];
-    const feitos = l.filter(x => x.f).length;
+    const tenho = l.filter(x => x.e === 2).length;
     const b = document.querySelector(`.tab[data-m="${m}"]`);
-    if (b) b.textContent = `${TITULOS[m]} (${feitos}/${l.length})`;
+    if (b) b.textContent = `${TITULOS[m]} (${tenho}/${l.length})`;
   });
   const l = state[aba];
-  const feitos = l.filter(x => x.f).length;
-  const pct = l.length ? Math.round(feitos / l.length * 100) : 0;
+  const tenho = l.filter(x => x.e === 2).length;
+  const comprar = l.filter(x => x.e === 1).length;
+  const pct = l.length ? Math.round(tenho / l.length * 100) : 0;
   $("fill").style.width = pct + "%";
-  $("progTxt").textContent = `${feitos} de ${l.length} itens comprados (${pct}%)`;
+  $("progTxt").textContent = `${tenho} de ${l.length} itens: tenho (${pct}%) · ${comprar} para comprar`;
   let tot = 0;
-  l.forEach(x => { if (!x.f && x.p !== "") tot += (x.q === "" ? 1 : x.q) * x.p; });
-  $("total").textContent = "Estimado para o que falta: " + brl(tot);
+  l.forEach(x => { if (x.e === 1 && x.p !== "") tot += (x.q === "" ? 1 : x.q) * x.p; });
+  $("total").textContent = "Estimado para comprar: " + brl(tot);
 }
 function render() {
   const q = busca.trim().toLowerCase();
   const vis = state[aba].filter(it => {
-    if (filtro === "falt" && it.f) return false;
-    if (filtro === "comp" && !it.f) return false;
+    if (filtro !== "todos" && it.e !== Number(filtro)) return false;
     if (q && !(it.n + " " + it.nt + " " + it.obs).toLowerCase().includes(q)) return false;
     return true;
   });
@@ -327,14 +336,6 @@ function achar(el) {
   if (!tr || !tr.dataset.id) return null;
   return state[aba].find(x => x.id === tr.dataset.id) || null;
 }
-$("tbody").addEventListener("change", e => {
-  if (!e.target.classList.contains("chk")) return;
-  const it = achar(e.target);
-  if (!it) return;
-  it.f = e.target.checked;
-  salvar(true);
-  render();
-});
 $("tbody").addEventListener("input", e => {
   const it = achar(e.target);
   if (!it) return;
@@ -371,6 +372,15 @@ async function copiar(texto, el) {
   setTimeout(() => av.remove(), 1200);
 }
 $("tbody").addEventListener("click", e => {
+  const est = e.target.closest(".estado");
+  if (est) {
+    const item = achar(est);
+    if (!item) return;
+    item.e = (item.e + 1) % 3;
+    salvar(true);
+    render();
+    return;
+  }
   const nomeEl = e.target.closest(".n");
   if (nomeEl) {
     const item = achar(nomeEl);
@@ -399,7 +409,7 @@ $("tbody").addEventListener("click", e => {
 function adicionar() {
   const nome = $("novoNome").value.trim();
   if (!nome) return;
-  state[aba].push({ id: novoId(), n: nome, nt: "", f: false, obs: "", q: 1, p: "" });
+  state[aba].push({ id: novoId(), n: nome, nt: "", e: 0, obs: "", q: 1, p: "" });
   $("novoNome").value = "";
   salvar(true);
   render();
@@ -407,10 +417,13 @@ function adicionar() {
 $("btnAdd").addEventListener("click", adicionar);
 $("novoNome").addEventListener("keydown", e => { if (e.key === "Enter") adicionar(); });
 
+/* ---------- Imprimir e Exportar (somente "Comprar") ---------- */
+const paraComprar = m => state[m].filter(x => x.e === 1);
+
 $("btnImprimir").addEventListener("click", () => {
   let h = `<h1>Ortodontia 2027 – Itens faltantes</h1><div class="pd">Emitido em ${new Date().toLocaleDateString("pt-BR")}</div>`;
   MESES.forEach(m => {
-    const falt = state[m].filter(x => !x.f);
+    const falt = paraComprar(m);
     h += `<h2>${esc(TITULOS[m])} – ${falt.length} faltante(s)</h2>`;
     if (!falt.length) { h += `<p>Nenhum item faltante.</p>`; return; }
     h += `<table>` + falt.map(x => `<tr>
@@ -421,6 +434,36 @@ $("btnImprimir").addEventListener("click", () => {
   });
   $("print").innerHTML = h;
   window.print();
+});
+
+$("btnExportar").addEventListener("click", async () => {
+  if (!MESES.some(m => paraComprar(m).length)) { alert("Nenhum item marcado como Comprar."); return; }
+  try {
+    const XLSX = await import("https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs");
+    const wb = XLSX.utils.book_new();
+    MESES.forEach(m => {
+      const falt = paraComprar(m);
+      const linhas = [
+        [`Ortodontia 2027 – Itens faltantes`],
+        [`${TITULOS[m]} – ${falt.length} faltante(s)`],
+        [`Emitido em ${new Date().toLocaleDateString("pt-BR")}`],
+        [],
+        ["Item", "Detalhe", "Qtd", "Observações"],
+        ...(falt.length
+          ? falt.map(x => [x.n, x.nt, x.q === "" ? 1 : x.q, x.obs])
+          : [["Nenhum item faltante."]])
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(linhas);
+      ws["!cols"] = [{ wch: 48 }, { wch: 60 }, { wch: 6 }, { wch: 40 }];
+      XLSX.utils.book_append_sheet(wb, ws, ABAS_XLS[m]);
+    });
+    const d = new Date();
+    const data = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+    XLSX.writeFile(wb, `itens-faltantes-${data}.xls`, { bookType: "biff8" });
+  } catch (e) {
+    console.error(e);
+    alert("Não foi possível exportar. Verifique sua conexão e tente novamente.");
+  }
 });
 
 render();
