@@ -135,7 +135,6 @@ const TITULOS = {
   jan: "Janeiro/2027 · Placas Oclusais",
   fev: "Fevereiro/2027 · Aparelhos Ortodônticos"
 };
-const ABAS_XLS = { jan: "Janeiro 2027", fev: "Fevereiro 2027" };
 const MESES = ["jan", "fev"];
 const ESTADOS = ["Marcar", "Comprar", "Tenho"];
 
@@ -436,30 +435,97 @@ $("btnImprimir").addEventListener("click", () => {
   window.print();
 });
 
+function carregarExcelJS() {
+  if (window.ExcelJS) return Promise.resolve();
+  return new Promise((ok, falha) => {
+    const sc = document.createElement("script");
+    sc.src = "https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js";
+    sc.onload = ok;
+    sc.onerror = () => { sc.remove(); falha(new Error("Falha ao carregar ExcelJS")); };
+    document.head.appendChild(sc);
+  });
+}
+const fundo = cor => ({ type: "pattern", pattern: "solid", fgColor: { argb: cor } });
+const linhasTexto = (t, largura) => String(t).split("\n").reduce((n, p) => n + Math.max(1, Math.ceil(p.length / largura)), 0);
+
+function montarPlanilha(wb) {
+  const ws = wb.addWorksheet("Itens faltantes", {
+    views: [{ showGridLines: false }],
+    pageSetup: {
+      paperSize: 9, orientation: "portrait", fitToPage: true, fitToWidth: 1, fitToHeight: 0,
+      horizontalCentered: true,
+      margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.6, header: 0.2, footer: 0.3 }
+    },
+    headerFooter: { oddFooter: "&RPágina &P de &N" }
+  });
+  ws.columns = [{ width: 5 }, { width: 52 }, { width: 7 }, { width: 32 }];
+  const borda = { style: "thin", color: { argb: "FFBFBFBF" } };
+  const bordas = { top: borda, left: borda, bottom: borda, right: borda };
+
+  function faixa(texto, fonte, altura, cor) {
+    const r = ws.addRow([texto]);
+    ws.mergeCells(r.number, 1, r.number, 4);
+    r.height = altura;
+    const c = r.getCell(1);
+    c.font = { name: "Calibri", ...fonte };
+    c.alignment = { vertical: "middle", indent: cor ? 1 : 0 };
+    if (cor) c.fill = fundo(cor);
+  }
+
+  faixa("Ortodontia 2027 – Itens faltantes", { size: 18, bold: true, color: { argb: "FF354A5F" } }, 30);
+  faixa(`Emitido em ${new Date().toLocaleDateString("pt-BR")}`, { size: 9, color: { argb: "FF6A6D70" } }, 16);
+
+  MESES.forEach(m => {
+    const falt = paraComprar(m);
+    ws.addRow([]).height = 10;
+    faixa(`${TITULOS[m]} – ${falt.length} faltante(s)`, { size: 12, bold: true, color: { argb: "FFFFFFFF" } }, 22, "FF354A5F");
+    if (!falt.length) { faixa("Nenhum item faltante.", { size: 10, italic: true }, 18); return; }
+
+    const cab = ws.addRow(["✓", "Item", "Qtd", "Observações"]);
+    cab.height = 18;
+    cab.eachCell((c, i) => {
+      c.font = { name: "Calibri", size: 10, bold: true };
+      c.fill = fundo("FFE8EDF2");
+      c.border = bordas;
+      c.alignment = { vertical: "middle", horizontal: i === 1 || i === 3 ? "center" : "left" };
+    });
+
+    falt.forEach((x, n) => {
+      const item = { richText: [{ text: x.n, font: { name: "Calibri", size: 11, bold: true } }] };
+      if (x.nt) item.richText.push({ text: "\n" + x.nt, font: { name: "Calibri", size: 9, color: { argb: "FF6A6D70" } } });
+      const r = ws.addRow(["☐", item, x.q === "" ? 1 : x.q, x.obs || ""]);
+      const qtdLinhas = Math.max(
+        linhasTexto(x.n, 46) + (x.nt ? linhasTexto(x.nt, 60) : 0),
+        linhasTexto(x.obs || "", 32)
+      );
+      r.height = Math.max(22, qtdLinhas * 15 + 5);
+      for (let i = 1; i <= 4; i++) {
+        const c = r.getCell(i);
+        c.border = bordas;
+        c.alignment = { vertical: "middle", horizontal: i === 1 || i === 3 ? "center" : "left", wrapText: true };
+        if (i !== 2) c.font = { name: "Calibri", size: i === 1 ? 14 : 10 };
+        if (n % 2) c.fill = fundo("FFF6F7F9");
+      }
+    });
+  });
+}
+
 $("btnExportar").addEventListener("click", async () => {
   if (!MESES.some(m => paraComprar(m).length)) { alert("Nenhum item marcado como Comprar."); return; }
   try {
-    const XLSX = await import("https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs");
-    const wb = XLSX.utils.book_new();
-    MESES.forEach(m => {
-      const falt = paraComprar(m);
-      const linhas = [
-        [`Ortodontia 2027 – Itens faltantes`],
-        [`${TITULOS[m]} – ${falt.length} faltante(s)`],
-        [`Emitido em ${new Date().toLocaleDateString("pt-BR")}`],
-        [],
-        ["Item", "Detalhe", "Qtd", "Observações"],
-        ...(falt.length
-          ? falt.map(x => [x.n, x.nt, x.q === "" ? 1 : x.q, x.obs])
-          : [["Nenhum item faltante."]])
-      ];
-      const ws = XLSX.utils.aoa_to_sheet(linhas);
-      ws["!cols"] = [{ wch: 48 }, { wch: 60 }, { wch: 6 }, { wch: 40 }];
-      XLSX.utils.book_append_sheet(wb, ws, ABAS_XLS[m]);
-    });
+    await carregarExcelJS();
+    const wb = new window.ExcelJS.Workbook();
+    montarPlanilha(wb);
+    const buffer = await wb.xlsx.writeBuffer();
     const d = new Date();
     const data = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
-    XLSX.writeFile(wb, `itens-faltantes-${data}.xls`, { bookType: "biff8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+    a.download = `itens-faltantes-${data}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   } catch (e) {
     console.error(e);
     alert("Não foi possível exportar. Verifique sua conexão e tente novamente.");
